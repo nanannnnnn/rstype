@@ -35,7 +35,7 @@ fn render_title(area: Rect, buf: &mut Buffer) {
 "#;
 
     let text = format!(
-        "{}\n\n\n    表示されるひらがなをローマ字で入力してください\n\n\n              [ Enter ] でスタート\n\n              [ Esc ] で終了",
+        "{}\n\n\n    表示される日本語をローマ字で入力してください\n\n    複数の入力方法に対応（し→si/shi/ci など）\n\n\n              [ Enter ] でスタート\n\n              [ Esc ] で終了",
         title_art
     );
 
@@ -59,20 +59,18 @@ fn render_playing(app: &App, area: Rect, buf: &mut Buffer) {
 
     // レイアウトを分割
     let chunks = Layout::vertical([
-        Constraint::Length(3), // ステータス
-        Constraint::Length(3), // 問題番号
-        Constraint::Length(5), // 日本語問題
-        Constraint::Length(3), // ローマ字（入力中）
+        Constraint::Length(2), // ステータス
+        Constraint::Length(2), // 問題番号
+        Constraint::Length(3), // 日本語問題
+        Constraint::Length(2), // ひらがな（チャンク色分け）
+        Constraint::Length(2), // ローマ字（入力中）
         Constraint::Min(0),    // 余白
     ])
     .split(inner);
 
     // ステータス（経過時間、ミス数）
     let elapsed_secs = app.elapsed.as_secs_f32();
-    let status = format!(
-        "⏱ {:.1}秒  |  ❌ ミス: {}",
-        elapsed_secs, app.miss_count
-    );
+    let status = format!("  {:.1}秒  |  ミス: {}", elapsed_secs, app.miss_count);
     let status_paragraph = Paragraph::new(status)
         .alignment(Alignment::Center)
         .fg(Color::Gray);
@@ -99,20 +97,65 @@ fn render_playing(app: &App, area: Rect, buf: &mut Buffer) {
         .style(Style::default().add_modifier(Modifier::BOLD));
     japanese_paragraph.render(chunks[2], buf);
 
-    // ローマ字（入力済み部分と未入力部分を色分け）
-    let romaji = question.romaji;
-    let input_len = app.input.len();
+    // ひらがな（チャンク色分け）
+    if let Some(ref typing_state) = app.typing_state {
+        let mut spans = Vec::new();
 
-    let typed: String = romaji.chars().take(input_len).collect();
-    let remaining: String = romaji.chars().skip(input_len).collect();
+        for (i, chunk) in typing_state.chunks.iter().enumerate() {
+            let style = if i < typing_state.current_chunk {
+                // 完了したチャンク
+                Style::default().fg(Color::Green)
+            } else if i == typing_state.current_chunk {
+                // 現在のチャンク
+                Style::default().fg(Color::Yellow).bold()
+            } else {
+                // 未入力のチャンク
+                Style::default().fg(Color::DarkGray)
+            };
+            spans.push(Span::styled(&chunk.kana, style));
+        }
 
-    let romaji_line = Line::from(vec![
-        Span::styled(typed, Style::default().fg(Color::Green).bold()),
-        Span::styled(remaining, Style::default().fg(Color::DarkGray)),
-    ]);
+        let hiragana_line = Line::from(spans);
+        let hiragana_paragraph = Paragraph::new(hiragana_line).alignment(Alignment::Center);
+        hiragana_paragraph.render(chunks[3], buf);
+    }
 
-    let romaji_paragraph = Paragraph::new(romaji_line).alignment(Alignment::Center);
-    romaji_paragraph.render(chunks[3], buf);
+    // ローマ字（完了分 + 入力済み + 残り）
+    if let Some(ref typing_state) = app.typing_state {
+        let mut spans = Vec::new();
+
+        // 完了したチャンクのローマ字（薄く表示）
+        for i in 0..typing_state.current_chunk {
+            let chunk = &typing_state.chunks[i];
+            if let Some(shortest) = chunk.candidates.iter().min_by_key(|c| c.len()) {
+                spans.push(Span::styled(shortest, Style::default().fg(Color::DarkGray)));
+            }
+        }
+
+        // 現在のチャンクの入力済み部分
+        spans.push(Span::styled(
+            &typing_state.current_input,
+            Style::default().fg(Color::Green).bold(),
+        ));
+
+        // 残りの部分（最短候補）
+        if let Some(remaining) = typing_state.remaining_romaji() {
+            spans.push(Span::styled(remaining, Style::default().fg(Color::Gray)));
+        }
+
+        // 次のチャンク以降の最短候補も表示
+        for i in (typing_state.current_chunk + 1)..typing_state.chunks.len() {
+            let chunk = &typing_state.chunks[i];
+            // 最短の候補を取得
+            if let Some(shortest) = chunk.candidates.iter().min_by_key(|c| c.len()) {
+                spans.push(Span::styled(shortest, Style::default().fg(Color::Gray)));
+            }
+        }
+
+        let romaji_line = Line::from(spans);
+        let romaji_paragraph = Paragraph::new(romaji_line).alignment(Alignment::Center);
+        romaji_paragraph.render(chunks[4], buf);
+    }
 }
 
 /// 結果画面を描画
@@ -123,24 +166,18 @@ fn render_result(app: &App, area: Rect, buf: &mut Buffer) {
         .border_type(BorderType::Rounded);
 
     let elapsed_secs = app.elapsed.as_secs_f32();
-    let total_chars: usize = (0..app.total_questions)
-        .map(|i| {
-            let idx = app.question_order[i];
-            crate::app::QUESTIONS[idx].romaji.len()
-        })
-        .sum();
 
     // 1分あたりの文字数（打鍵速度）
     let chars_per_minute = if elapsed_secs > 0.0 {
-        (total_chars as f32 / elapsed_secs) * 60.0
+        (app.total_keystrokes as f32 / elapsed_secs) * 60.0
     } else {
         0.0
     };
 
     // 正確率
-    let total_keystrokes = total_chars + app.miss_count;
-    let accuracy = if total_keystrokes > 0 {
-        (total_chars as f32 / total_keystrokes as f32) * 100.0
+    let total_attempts = app.total_keystrokes + app.miss_count;
+    let accuracy = if total_attempts > 0 {
+        (app.total_keystrokes as f32 / total_attempts as f32) * 100.0
     } else {
         100.0
     };
@@ -148,16 +185,16 @@ fn render_result(app: &App, area: Rect, buf: &mut Buffer) {
     let result_text = format!(
         r#"
 
-    🎉 タイピング完了！ 🎉
+    タイピング完了！
 
 
-    ⏱  タイム:     {:.2} 秒
+    タイム:       {:.2} 秒
 
-    ⌨  打鍵速度:   {:.1} 文字/分
+    打鍵速度:     {:.1} 打/分
 
-    🎯 正確率:     {:.1}%
+    正確率:       {:.1}%
 
-    ❌ ミスタイプ: {} 回
+    ミスタイプ:   {} 回
 
 
 

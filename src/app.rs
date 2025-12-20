@@ -1,33 +1,99 @@
 use crate::event::{AppEvent, Event, EventHandler};
+use crate::romaji::TypingState;
 use ratatui::{
     DefaultTerminal,
     crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
 };
 use std::time::{Duration, Instant};
 
-/// 問題データ（日本語テキストとローマ字）
+/// 問題データ（日本語テキスト）
 pub struct Question {
     pub japanese: &'static str,
-    pub romaji: &'static str,
+    pub hiragana: &'static str,
 }
 
 /// 問題リスト
 pub const QUESTIONS: &[Question] = &[
-    Question { japanese: "こんにちは", romaji: "konnichiha" },
-    Question { japanese: "ありがとう", romaji: "arigatou" },
-    Question { japanese: "さようなら", romaji: "sayounara" },
-    Question { japanese: "おはよう", romaji: "ohayou" },
-    Question { japanese: "すみません", romaji: "sumimasen" },
-    Question { japanese: "たいぴんぐ", romaji: "taipingu" },
-    Question { japanese: "ぷろぐらむ", romaji: "puroguramu" },
-    Question { japanese: "きーぼーど", romaji: "ki-bo-do" },
-    Question { japanese: "れんしゅう", romaji: "renshuu" },
-    Question { japanese: "がんばって", romaji: "ganbatte" },
-    Question { japanese: "たのしい", romaji: "tanoshii" },
-    Question { japanese: "むずかしい", romaji: "muzukashii" },
-    Question { japanese: "やさしい", romaji: "yasashii" },
-    Question { japanese: "うつくしい", romaji: "utsukushii" },
-    Question { japanese: "しあわせ", romaji: "shiawase" },
+    Question {
+        japanese: "こんにちは",
+        hiragana: "こんにちは",
+    },
+    Question {
+        japanese: "ありがとう",
+        hiragana: "ありがとう",
+    },
+    Question {
+        japanese: "さようなら",
+        hiragana: "さようなら",
+    },
+    Question {
+        japanese: "おはよう",
+        hiragana: "おはよう",
+    },
+    Question {
+        japanese: "すみません",
+        hiragana: "すみません",
+    },
+    Question {
+        japanese: "タイピング",
+        hiragana: "たいぴんぐ",
+    },
+    Question {
+        japanese: "プログラム",
+        hiragana: "ぷろぐらむ",
+    },
+    Question {
+        japanese: "キーボード",
+        hiragana: "きーぼーど",
+    },
+    Question {
+        japanese: "練習",
+        hiragana: "れんしゅう",
+    },
+    Question {
+        japanese: "頑張って",
+        hiragana: "がんばって",
+    },
+    Question {
+        japanese: "楽しい",
+        hiragana: "たのしい",
+    },
+    Question {
+        japanese: "難しい",
+        hiragana: "むずかしい",
+    },
+    Question {
+        japanese: "優しい",
+        hiragana: "やさしい",
+    },
+    Question {
+        japanese: "美しい",
+        hiragana: "うつくしい",
+    },
+    Question {
+        japanese: "幸せ",
+        hiragana: "しあわせ",
+    },
+    Question {
+        japanese: "学校",
+        hiragana: "がっこう",
+    },
+    Question {
+        japanese: "日本語",
+        hiragana: "にほんご",
+    },
+    Question {
+        japanese: "新幹線",
+        hiragana: "しんかんせん",
+    },
+    Question {
+        japanese: "東京",
+        hiragana: "とうきょう",
+    },
+    Question {
+        japanese: "買い物",
+        hiragana: "かいもの",
+    },
 ];
 
 /// ゲームの状態
@@ -42,7 +108,6 @@ pub enum GameState {
 }
 
 /// Application.
-#[derive(Debug)]
 pub struct App {
     /// Is the application running?
     pub running: bool,
@@ -52,8 +117,8 @@ pub struct App {
     pub game_state: GameState,
     /// 現在の問題インデックス
     pub current_question: usize,
-    /// ユーザーの入力
-    pub input: String,
+    /// タイピング状態
+    pub typing_state: Option<TypingState>,
     /// 正解数
     pub correct_count: usize,
     /// ミスタイプ数
@@ -66,6 +131,8 @@ pub struct App {
     pub question_order: Vec<usize>,
     /// 総問題数
     pub total_questions: usize,
+    /// 総タイプ数（正しい入力のみ）
+    pub total_keystrokes: usize,
 }
 
 impl Default for App {
@@ -75,13 +142,14 @@ impl Default for App {
             events: EventHandler::new(),
             game_state: GameState::Title,
             current_question: 0,
-            input: String::new(),
+            typing_state: None,
             correct_count: 0,
             miss_count: 0,
             start_time: None,
             elapsed: Duration::ZERO,
             question_order: (0..QUESTIONS.len()).collect(),
             total_questions: 5,
+            total_keystrokes: 0,
         }
     }
 }
@@ -123,7 +191,8 @@ impl App {
     pub fn handle_key_event(&mut self, key_event: KeyEvent) -> color_eyre::Result<()> {
         // Ctrl+C または Esc で終了（どの画面でも）
         if key_event.code == KeyCode::Esc
-            || (key_event.code == KeyCode::Char('c') && key_event.modifiers == KeyModifiers::CONTROL)
+            || (key_event.code == KeyCode::Char('c')
+                && key_event.modifiers == KeyModifiers::CONTROL)
         {
             self.events.send(AppEvent::Quit);
             return Ok(());
@@ -135,17 +204,16 @@ impl App {
                     self.start_game();
                 }
             }
-            GameState::Playing => {
-                match key_event.code {
-                    KeyCode::Char(c) => {
-                        self.handle_typing(c);
-                    }
-                    KeyCode::Backspace => {
-                        self.input.pop();
-                    }
-                    _ => {}
+            GameState::Playing => match key_event.code {
+                KeyCode::Char(c) => {
+                    self.handle_typing(c);
                 }
-            }
+                KeyCode::Backspace => {
+                    // バックスペースは現在のチャンク内でのみ有効
+                    // （実装は複雑になるので今は無視）
+                }
+                _ => {}
+            },
             GameState::Result => {
                 if let KeyCode::Enter = key_event.code {
                     self.reset_game();
@@ -161,9 +229,9 @@ impl App {
 
         self.game_state = GameState::Playing;
         self.current_question = 0;
-        self.input.clear();
         self.correct_count = 0;
         self.miss_count = 0;
+        self.total_keystrokes = 0;
         self.start_time = Some(Instant::now());
         self.elapsed = Duration::ZERO;
 
@@ -171,26 +239,38 @@ impl App {
         let mut rng = rand::rng();
         self.question_order = (0..QUESTIONS.len()).collect();
         self.question_order.shuffle(&mut rng);
+
+        // 最初の問題のTypingStateを作成
+        self.setup_current_question();
+    }
+
+    /// 現在の問題のTypingStateをセットアップ
+    fn setup_current_question(&mut self) {
+        let question_idx = self.question_order[self.current_question];
+        let hiragana = QUESTIONS[question_idx].hiragana;
+        self.typing_state = Some(TypingState::new(hiragana));
     }
 
     /// タイピング処理
     fn handle_typing(&mut self, c: char) {
-        let question_idx = self.question_order[self.current_question];
-        let romaji = QUESTIONS[question_idx].romaji;
+        let typing_state = match &mut self.typing_state {
+            Some(state) => state,
+            None => return,
+        };
 
-        // 次に入力すべき文字
-        let expected_char = romaji.chars().nth(self.input.len());
+        match typing_state.input(c) {
+            Ok(_) => {
+                // 正しい入力
+                self.total_keystrokes += 1;
 
-        if let Some(expected) = expected_char {
-            if c == expected {
-                self.input.push(c);
-
-                // 全部入力できたか確認
-                if self.input == romaji {
+                // 完了チェック
+                if typing_state.is_complete() {
                     self.correct_count += 1;
                     self.next_question();
                 }
-            } else {
+            }
+            Err(_) => {
+                // ミスタイプ
                 self.miss_count += 1;
             }
         }
@@ -198,7 +278,6 @@ impl App {
 
     /// 次の問題へ
     fn next_question(&mut self) {
-        self.input.clear();
         self.current_question += 1;
 
         if self.current_question >= self.total_questions {
@@ -206,6 +285,9 @@ impl App {
             if let Some(start) = self.start_time {
                 self.elapsed = start.elapsed();
             }
+            self.typing_state = None;
+        } else {
+            self.setup_current_question();
         }
     }
 
@@ -213,9 +295,10 @@ impl App {
     fn reset_game(&mut self) {
         self.game_state = GameState::Title;
         self.current_question = 0;
-        self.input.clear();
+        self.typing_state = None;
         self.correct_count = 0;
         self.miss_count = 0;
+        self.total_keystrokes = 0;
         self.start_time = None;
         self.elapsed = Duration::ZERO;
     }
